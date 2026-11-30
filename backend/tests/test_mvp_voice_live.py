@@ -602,3 +602,117 @@ def test_one_unknown_final_segment_keeps_relay_confidence_unknown(live, monkeypa
         while message["type"] != "done":
             message = ws.receive_json()
         assert message["confidence"] is None
+
+
+async def test_relay_reconnects_after_deepgram_drops_mid_stream(monkeypatch):
+    """Mirrors cv-service's camera-dropout reconnection tests: a real mid-stream
+    failure of the external leg (here, Deepgram's websocket, not the browser's)
+    must be recovered within the stream's time budget, not end the whole turn.
+    """
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "test-key-not-real")
+
+    class DropOnceFakeDeepgram:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def send(self, data):
+            pass
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            import websockets.exceptions as ws_exceptions
+
+            raise ws_exceptions.ConnectionClosedError(None, None)
+
+    good_fake = FakeDeepgram(
+        [
+            results("Table 4: two bulldozers, hold the pickles", True),
+            {"type": "Metadata", "duration": 2.0},
+        ]
+    )
+
+    connects = []
+
+    def connect(url, additional_headers):
+        connects.append(url)
+        return DropOnceFakeDeepgram() if len(connects) == 1 else good_fake
+
+    monkeypatch.setattr(voice_live, "deepgram_connect", connect)
+
+    class FakeWS:
+        def __init__(self, messages):
+            self._messages = list(messages)
+            self.sent = []
+
+        async def receive(self):
+            if self._messages:
+                return self._messages.pop(0)
+            return {"type": "websocket.disconnect"}
+
+        async def send_json(self, message):
+            self.sent.append(message)
+
+    ws = FakeWS(
+        [
+            {"type": "websocket.receive", "bytes": b"\x00\x00"},
+            {"type": "websocket.receive", "text": json.dumps({"type": "stop"})},
+        ]
+    )
+
+    menu = load_menu(DIG_IN)
+    billed = await voice_live.relay(ws, menu, allowed_seconds=5)
+
+    assert len(connects) == 2, "must reconnect exactly once after the drop"
+    kinds = [m["type"] for m in ws.sent]
+    assert "reconnecting" in kinds
+    done = next(m for m in ws.sent if m["type"] == "done")
+    assert done["text"] == "Table 4: two bulldozers, hold the pickles"
+    assert billed == 2.0
+
+
+async def test_relay_gives_up_after_max_reconnect_attempts(monkeypatch):
+    """The retry is bounded - a truly dead link must not loop forever."""
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "test-key-not-real")
+
+    class AlwaysDropsFakeDeepgram:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def send(self, data):
+            pass
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            import websockets.exceptions as ws_exceptions
+
+            raise ws_exceptions.ConnectionClosedError(None, None)
+
+    connects = []
+
+    def connect(url, additional_headers):
+        connects.append(url)
+        return AlwaysDropsFakeDeepgram()
+
+    monkeypatch.setattr(voice_live, "deepgram_connect", connect)
+
+    class FakeWS:
+        async def receive(self):
+            return {"type": "websocket.disconnect"}
+
+        async def send_json(self, message):
+            pass
+
+    menu = load_menu(DIG_IN)
+    await voice_live.relay(FakeWS(), menu, allowed_seconds=5)
+
+    assert len(connects) == voice_live.MAX_DEEPGRAM_RECONNECTS

@@ -1,5 +1,6 @@
 """Contract checks for reusable menus and conservative, transient voice parsing."""
 
+import time
 from pathlib import Path
 
 import pytest
@@ -165,3 +166,31 @@ def test_mutable_audio_buffer_clears_on_success_and_provider_failure():
     with pytest.raises(RuntimeError):
         transcribe_discarding(audio, "audio/webm", FailedProvider())
     assert not audio
+
+
+def test_parser_throughput_keeps_up_with_live_speech():
+    """Mirrors cv-service's test_performance_two_modules_over_10fps: a real
+    wall-clock budget, not mocked, so a future regex/backtracking blowup in
+    the hot parse path fails this instead of only showing up as live lag.
+    Live speech arrives far slower than this (a sentence every 2-3s at most),
+    so the parser has a wide real-time margin to hold.
+    """
+    menu = load_menu()
+    utterances = [
+        "Table 2: one salmon, no butter, and two risotto",
+        "Table 3: one burger, hold the onions, and one salad",
+        "two risotto, sauce on the side, table 2",
+        "table nine one salmon",
+    ] * 50  # 200 real parses
+
+    start = time.perf_counter()
+    for text in utterances:
+        parse_order(menu, text, "2")
+    elapsed = time.perf_counter() - start
+
+    per_utterance_ms = (elapsed / len(utterances)) * 1000
+    assert per_utterance_ms < 50, (
+        f"parse_order took {per_utterance_ms:.2f}ms/utterance "
+        f"({len(utterances)} parses in {elapsed:.3f}s) - too slow to keep up "
+        "with live speech turns"
+    )

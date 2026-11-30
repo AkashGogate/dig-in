@@ -290,93 +290,146 @@ def transcript_confidence(alternative: dict) -> float | None:
     return min(values)
 
 
+MAX_DEEPGRAM_RECONNECTS = 3  # bounded, like cv-service's camera reopen backoff
+RECONNECT_BACKOFF_SECONDS = 0.5
+
+
 async def relay(ws: WebSocket, menu: MenuDocument, allowed_seconds: float) -> float:
-    """Pipe browser audio to Deepgram; return billed audio seconds."""
+    """Pipe browser audio to Deepgram; return billed audio seconds.
+
+    If the Deepgram leg drops mid-stream (not the browser, not our own cap/stop),
+    reconnect and resume within the remaining time budget instead of ending the
+    whole turn on one transient network blip. Bounded retries + backoff so a
+    truly broken link fails fast rather than reopening in a storm.
+    """
     started = time.monotonic()
     finals: list[str] = []
     word_confidences: list[float | None] = []
     billed: float | None = None
     accepted_bytes = 0
     headers = {"Authorization": f"Token {os.environ['DEEPGRAM_API_KEY']}"}
-    async with deepgram_connect(listen_url(menu), additional_headers=headers) as dg:
+    done = False
+    attempt = 0
 
-        async def pump() -> None:
-            deadline = started + allowed_seconds
-            try:
-                while True:
-                    left = deadline - time.monotonic()
-                    if left <= 0:
-                        await _send(
-                            ws,
-                            {
-                                "type": "limit",
-                                "message": f"Stopped at {allowed_seconds:.0f}s cap.",
-                            },
-                        )
-                        return
-                    try:
-                        msg = await asyncio.wait_for(ws.receive(), left)
-                    except TimeoutError:
-                        continue
-                    if msg["type"] == "websocket.disconnect":
-                        return
-                    if msg.get("bytes"):
-                        chunk = msg["bytes"]
-                        # Declared mono PCM16 at 16kHz: sample count is duration.
-                        # Refuse accelerated audio as well as oversized messages.
-                        nonlocal accepted_bytes
-                        proposed = accepted_bytes + len(chunk)
-                        elapsed = time.monotonic() - started
-                        if (
-                            len(chunk) % 2
-                            or len(chunk) > 64000
-                            or proposed > int(allowed_seconds * 32000)
-                            or proposed > int((elapsed + 1.0) * 32000)
-                        ):
-                            await _send(
-                                ws,
-                                {
-                                    "type": "error",
-                                    "message": "Audio format/rate limit exceeded; use mono PCM16 at 16kHz in real time.",
-                                },
-                            )
-                            return
-                        accepted_bytes = proposed
-                        await dg.send(chunk)  # forwarded, never retained
-                    elif (
-                        msg.get("text")
-                        and json.loads(msg["text"]).get("type") == "stop"
-                    ):
-                        return
-            finally:
-                try:
-                    await dg.send(json.dumps({"type": "CloseStream"}))
-                except Exception:
-                    pass
-
-        pump_task = asyncio.create_task(pump())
+    while not done:
+        attempt += 1
         try:
-            async with asyncio.timeout(allowed_seconds + 15):
-                async for raw in dg:
-                    event = json.loads(raw)
-                    if event.get("type") == "Metadata":
-                        billed = float(event.get("duration") or 0)
-                    if event.get("type") != "Results":
-                        continue
-                    alternatives = event.get("channel", {}).get("alternatives") or [{}]
-                    alt = alternatives[0]
-                    text = alt.get("transcript", "")
-                    if event.get("is_final"):
-                        if text:
-                            finals.append(text)
-                            word_confidences.append(transcript_confidence(alt))
-                        await _send(ws, {"type": "final", "text": " ".join(finals)})
-                    elif text:
-                        await _send(
-                            ws, {"type": "interim", "text": " ".join([*finals, text])}
-                        )
-        finally:
-            pump_task.cancel()
+            async with deepgram_connect(
+                listen_url(menu), additional_headers=headers
+            ) as dg:
+
+                async def pump() -> None:
+                    deadline = started + allowed_seconds
+                    try:
+                        while True:
+                            left = deadline - time.monotonic()
+                            if left <= 0:
+                                nonlocal done
+                                done = True
+                                await _send(
+                                    ws,
+                                    {
+                                        "type": "limit",
+                                        "message": f"Stopped at {allowed_seconds:.0f}s cap.",
+                                    },
+                                )
+                                return
+                            try:
+                                msg = await asyncio.wait_for(ws.receive(), left)
+                            except TimeoutError:
+                                continue
+                            if msg["type"] == "websocket.disconnect":
+                                done = True
+                                return
+                            if msg.get("bytes"):
+                                chunk = msg["bytes"]
+                                # Declared mono PCM16 at 16kHz: sample count is duration.
+                                # Refuse accelerated audio as well as oversized messages.
+                                nonlocal accepted_bytes
+                                proposed = accepted_bytes + len(chunk)
+                                elapsed = time.monotonic() - started
+                                if (
+                                    len(chunk) % 2
+                                    or len(chunk) > 64000
+                                    or proposed > int(allowed_seconds * 32000)
+                                    or proposed > int((elapsed + 1.0) * 32000)
+                                ):
+                                    done = True
+                                    await _send(
+                                        ws,
+                                        {
+                                            "type": "error",
+                                            "message": "Audio format/rate limit exceeded; use mono PCM16 at 16kHz in real time.",
+                                        },
+                                    )
+                                    return
+                                accepted_bytes = proposed
+                                await dg.send(chunk)  # forwarded, never retained
+                            elif (
+                                msg.get("text")
+                                and json.loads(msg["text"]).get("type") == "stop"
+                            ):
+                                done = True
+                                return
+                    finally:
+                        try:
+                            await dg.send(json.dumps({"type": "CloseStream"}))
+                        except Exception:
+                            pass
+
+                pump_task = asyncio.create_task(pump())
+                try:
+                    async with asyncio.timeout(allowed_seconds + 15):
+                        async for raw in dg:
+                            event = json.loads(raw)
+                            if event.get("type") == "Metadata":
+                                billed = float(event.get("duration") or 0)
+                            if event.get("type") != "Results":
+                                continue
+                            alternatives = event.get("channel", {}).get(
+                                "alternatives"
+                            ) or [{}]
+                            alt = alternatives[0]
+                            text = alt.get("transcript", "")
+                            if event.get("is_final"):
+                                if text:
+                                    finals.append(text)
+                                    word_confidences.append(transcript_confidence(alt))
+                                await _send(
+                                    ws, {"type": "final", "text": " ".join(finals)}
+                                )
+                            elif text:
+                                await _send(
+                                    ws,
+                                    {
+                                        "type": "interim",
+                                        "text": " ".join([*finals, text]),
+                                    },
+                                )
+                finally:
+                    pump_task.cancel()
+            # Connection's `async with` exited without an exception while pump
+            # hadn't flagged a real stop (cap/disconnect/explicit stop/error):
+            # Deepgram closed on us. Fall through to the retry check below.
+        except websockets.exceptions.ConnectionClosedError:
+            pass
+        except TimeoutError:
+            pass
+
+        if done:
+            break
+        remaining = started + allowed_seconds - time.monotonic()
+        if attempt >= MAX_DEEPGRAM_RECONNECTS or remaining <= 1:
+            break
+        await _send(
+            ws,
+            {
+                "type": "reconnecting",
+                "message": f"Voice link dropped, retrying ({attempt}/{MAX_DEEPGRAM_RECONNECTS})...",
+            },
+        )
+        await asyncio.sleep(RECONNECT_BACKOFF_SECONDS)
+
     confidence = (
         min(word_confidences)
         if word_confidences and all(v is not None for v in word_confidences)
