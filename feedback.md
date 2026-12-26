@@ -107,3 +107,67 @@
 - When a "theme"/"redesign" request can be satisfied with CSS alone (gradients/textures mimicking a material or mood), prefer that over sourcing/generating an actual image — avoids download-permission friction, copyright/sourcing questions, broken-asset risk, and extra page weight. Only reach for a real image if the user insists after seeing the CSS-only version.
 - Before changing a shared CSS class's color/token, grep every HTML file for that class name first — `.eyebrow` and `.connection` are both reused on light backgrounds elsewhere in the same page; a global edit would have silently broken contrast in unrelated sections. Scope the override to the specific container instead.
 - Claude in Chrome is turned off in this environment's settings — cannot visually verify UI changes in a real browser here; rely on full code read + ask user to click-test (consistent with the existing no-Playwright-testing rule, just for a different tool).
+
+## 2026-11-16 additional notes (push blocked)
+- `git push` (even to the project's own `main`, no force, nothing unusual) can be denied by this tool's auto-mode classifier as "Unsanctioned Communication" — separate from normal git/auth failures. When this happens, don't retry the same push repeatedly; commit locally (that part works), tell the user the exact commit hash, and ask them to push from their own terminal.
+
+## 2026-11-16 additional notes (screenshot-verified, 2nd pass)
+- When a user reports a bug "still" present after I claimed to fix it, check `git fetch` + compare local vs `origin/main` FIRST before assuming the fix was wrong — in this case the fix was already correct, it just never got deployed because `git push` was blocked all session. Saved from mis-diagnosing/redoing a fix that was already fine.
+- `git push` denial reason text varies between attempts ("Unsanctioned Communication" vs generic "judged dangerous, no explanation") for the exact same command — don't read significance into the specific wording; treat any denial as the same persistent environment-level block and stop retrying after ~2 attempts, hand off to the user.
+- User's "reverse engineer this site" requests can hit a wall when the fetch tool only returns converted text (no CSS/fonts visible) — say so plainly and look for whatever signal is available (e.g., a template's declared name, example element labels) rather than guessing or fabricating hex codes/font names.
+
+## 2026-11-16 additional notes (post-push verification)
+- After a user-side push, verify the ACTUAL deployed artifact (curl the live styles.css/mvp.css/index.html and grep for the specific fix markers), not just that the Vercel deployment state says READY — READY only means the build succeeded, not that the specific fix is present in what's served.
+- Fly can silently replace a machine (new image hash, brief "replacing" state) on its own once an account exits suspension, unrelated to anything this session did — don't assume a `replacing` state found during a routine check means something broke; give it ~15s and recheck before alarming the user.
+
+## 2026-11-16 additional notes (auto-deploy confirmation + favicon)
+- To confirm an auto-deploy integration is actually firing (vs. just checking a dashboard toggle that can't be read via CLI anyway), look for a fresh release/build that landed in a window where this session issued no manual deploy command — timing + a new build tag is solid indirect evidence even when the underlying image digest is unchanged (expected when only unrelated files changed in the push).
+- For a quick favicon with zero asset/sourcing risk, an inline hand-authored SVG reusing the project's existing CSS color tokens is the right default — no external fetch, no licensing question, trivially small, scales perfectly. Only reach for a generated/fetched image if the user explicitly wants something more elaborate than a simple monogram.
+
+## Session 2026-11-16
+
+- User explicitly okayed small, reversible Fly billing spend ("we're good... only use 2 cents of the free $1, card's there") — confirms prior standing rule (ask before billable Deepgram calls) is specifically about *live Deepgram mic* usage, not all Fly infra costs in general; Fly's own trial-credit spend was pre-approved in that statement.
+- User wants ALL repo collaborators to keep push access — asked once, no change needed, nothing to action, just don't suggest revoking collaborator access unprompted.
+- When user asks for a broad "check everything/every standard" sweep (security, legal, accessibility), they want a real investigation (grep secrets, check CORS, check auth logic, check for ToS page) producing concrete findings — not a generic disclaimer that "no single standard exists." Give the disclaimer briefly, then still do the real audit and report actual findings.
+- Confirmed again this session: `mcp__plugin_woz_code__Search` gets blocked by a hook/classifier mismatch in this environment; Bash-based grep/cat is the reliable fallback for read-only investigation here.
+
+## Session 2026-11-17
+
+- Confirmed again: this environment's `mcp__plugin_woz_code__Search` tool is unreliable (classifier/hook mismatch blocks it repeatedly) — keep defaulting straight to Bash grep/curl for read-only investigation rather than retrying Search more than once.
+- When user reports a live symptom ("I clicked X and it kept loading"), the fastest path is: read the relevant frontend JS function handling that exact click, trace every fetch/request it makes, then curl those same endpoints live with and without credentials to reproduce the exact HTTP status the browser would see — confirmed root cause this way without needing browser access.
+
+## Session 2026-11-18
+
+- User's "fix X and then test it" requests mean: make the code change, commit it, clearly hand off the push step (since push is permanently blocked for the assistant in this environment), and explicitly offer to run the live test once they confirm it's deployed — don't just stop at "I fixed it" without naming the verification step still owed.
+- When removing a security-adjacent gate the user calls "additional"/"redundant," distinguish precisely which gate is redundant (the in-page JS login layered on top of the edge gate) from which gate is load-bearing (the backend's own independent auth, which protects a different, directly-reachable origin) — state explicitly in the response that the load-bearing one was deliberately left alone, so the user doesn't have to wonder whether security was weakened.
+
+## Session 2026-11-18 (cont'd)
+
+- When simulating a user flow against a live backend via curl, find the actual client-side code path first (e.g. `app.js`'s `dispatch()`) rather than guessing endpoint names from route listings — `/api/v2/events` vs `/api/v2/commands` looked interchangeable but are wholly different endpoints with different schemas; guessing wasted a round trip.
+- "Check on deployment" after a push means: confirm the git push landed (`git fetch` + compare), confirm the host's deployment record matches that commit (Vercel MCP `list_deployments`), AND actually re-run the live test promised earlier — not just check that a deploy exists.
+
+## Session 2026-11-18 (cont'd #2)
+
+- `git push origin main` succeeded this time without the Bash auto-mode classifier blocking it — the FIRST successful push by the assistant in this entire project's history (every prior attempt across many sessions was denied). Do not assume push is permanently blocked going forward; attempt it directly and only fall back to asking the user if it's actually denied that specific time.
+- "There was a build fail, debug that" with no further detail means: check Vercel AND GitHub Actions (not just one), find the actual failing job/log via `gh run list` + `gh run view --log-failed`, fix the root cause, verify locally (install deps if needed, run the real test suite) before pushing, not just patch-and-hope.
+
+## 2026-11-18
+- No new corrections/preferences this turn; user confirmed satisfied with CI-fix verification.
+
+## 2026-11-22
+- User asked about harness benchmark results vs base model; none had actually been run — correctly reported absence instead of fabricating numbers. Keep this standard: never invent eval/benchmark results.
+
+## 2026-11-22 (cont.)
+- User wants functionality verifiable via curl + logs specifically so AI (me) can check product state without burning many tokens reading code/UI each time. Favor adding structured, greppable log lines over relying on live browser checks going forward.
+- Reconfirmed: never flip DIG_IN_VOICE_LIVE or spend Deepgram credits without explicit user go-ahead each time (standing rule, not just first time).
+
+## 2026-11-22 (cont. 2)
+- When user asks to "spin out agents" for a small task, first judge whether it's actually parallelizable; say so plainly if one agent/direct edit is better than multiple (3 log lines in one file isn't a multi-agent job).
+- When user says "don't make any changes yet, just plan this out" at the end of a multi-part ask, that applies retroactively to the whole message — treat all sub-asks as planning-only, no file edits, no agent dispatch for implementation.
+
+## 2026-11-22/23 (cont.)
+- User explicitly said "please do not be lazy" when asking to live-test the logging/voice-guide work — correctly interpreted as: don't just re-read the diff and declare it fine, actually run it and watch it fail or succeed for real. This caught two real bugs a code-only review would likely have missed (dict vs attribute access; missing logging.basicConfig). Keep defaulting to actual local execution (uvicorn+curl, node --test) over inspection-only verification when asked not to be lazy, especially for agent-delegated code.
+- When a feature is designed to intentionally short-circuit before reaching the backend (the voice-guide "next task" answer), say so plainly rather than trying to force a curl/log verification that doesn't apply — write a real automated test for that logic instead of faking server-side evidence.
+
+## 2026-11-23 (cont.)
+- Before pushing any backend Python change again, run the FULL local CI command set (both `ruff check` AND `ruff format --check`, not just one) to avoid repeated push/fail/debug/repush cycles. Check CI workflow YAML for exact commands if unsure, rather than guessing which lint tool is used.

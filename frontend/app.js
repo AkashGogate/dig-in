@@ -166,7 +166,8 @@ function renderDraft() {
   $("draft-summary").innerHTML = `<div class="draft-title"><strong>Table ${esc(order.table_id)}</strong><span class="status">Draft · revision ${order.revision}</span></div>${lineList(order)}<p class="note">Ticket ${esc(order.id)} · corrections measured at submission${order.menu_revision !== state.menu_revision ? " · This draft keeps its original menu; new orders use the current menu." : ""}</p>`;
   $("draft-table").value = order.table_id || "";
   fillSelect("edit-line", order.lines.map(line => [line.id, `${line.quantity} × ${line.item_name || menuItem(line.menu_id)?.name || line.menu_id}`]), "New dish line");
-  $("draft-flags").innerHTML = (order.flags || []).map(flagMarkup).join("");
+  const flagCount = (order.flags || []).length;
+  $("draft-flags").innerHTML = (flagCount ? `<p class="review-flag-summary" role="status">${flagCount} item${flagCount === 1 ? "" : "s"} from speech need your review below before this draft can be sent.</p>` : "") + (order.flags || []).map(flagMarkup).join("");
   const count = order.lines.reduce((total, line) => total + line.quantity, 0);
   $("send-note").textContent = `Review table ${order.table_id}, ${count} physical dish units, modifiers and requests. Your tap approves revision ${order.revision}.`;
   $("confirmation-blocker").textContent = order.flags?.length ? "Submission blocked: resolve each table/menu flag above, then review the draft." : !count ? "Add at least one dish before sending." : "Ready for human review. Voice never submits.";
@@ -288,6 +289,10 @@ async function captureText(captureMode = "mock_voice") {
   if (isNextTaskQuery(text)) { speak(nextTaskAnswer(actor?.role, actor?.id)); $("transcript").value = ""; $("capture-status").textContent = nextTaskAnswer(actor?.role, actor?.id); return; }
   const data = await dispatch({action: "capture_voice", order_id: order.id, revision: order.revision, text, capture_mode: captureMode}, "voice");
   if (data) $("transcript").value = "";
+  const capturedFlags = data?.result?.flags;
+  $("capture-status").textContent = Array.isArray(capturedFlags) && capturedFlags.length
+    ? `Heard: "${text}". Clarification needed: ${capturedFlags.map(flag => typeof flag === "string" ? flag : flag.message || flag.code).join(" ")}`
+    : data ? "Review the draft and tap Confirm and send when correct." : "";
 }
 let voice = {live: false, authRequired: false}, capture = null, captureEpoch = 0;
 async function loadVoiceStatus() {
@@ -401,6 +406,12 @@ async function finishLive(cap) {
   const payload=cap.target==="kitchen"?{action:"kitchen_voice",text,capture_mode:"live_voice",stt_confidence:cap.confidence ?? null}:{action:"capture_voice",order_id:cap.pin.orderId,revision:cap.pin.revision,text,capture_mode:"live_voice",stt_confidence:cap.confidence ?? null};
   const data=await dispatch(payload,"voice");
   if(data)cap.ui.field.value="";
+  const flags=data?.result?.flags;
+  if(Array.isArray(flags) && flags.length){
+    const message=flags.map(flag=>typeof flag==="string"?flag:flag.message||flag.code).join(" ");
+    cap.ui.status.textContent=`Heard: "${text}". Clarification needed: ${message}`;
+    return;
+  }
   cap.ui.status.textContent=cap.target==="order"?"Review the draft and tap Confirm and send when correct.":"Review the exact ticket/unit result below.";
 }
 function beginHold(event, target = "order") {

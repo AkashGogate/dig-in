@@ -24,6 +24,43 @@ test('hosted empty API origin is preserved and late startup cannot clear a newer
  const sandbox={busy:false,uncertain:null,session:'s',holding:false,captureEpoch:0,voice:{live:true},state:{orders:{o:{}}},draftId:'o',kitchenRole:()=>true,feedback(){},serviceCoordination:{stopSpeech(){}},captureUi:()=>({button,status:{textContent:''}}),startLive:()=>new Promise(resolve=>attempts.push(resolve))};
  runInNewContext(begin+';this.begin=beginHold;',sandbox);sandbox.begin();sandbox.holding=false;sandbox.begin();attempts[0](false);await Promise.resolve();assert.equal(sandbox.holding,true);attempts[1](true);await Promise.resolve();
 });
+test('live-mic release surfaces the real clarification next to the mic instead of silently clearing',async()=>{
+ const source=readFileSync(join(__dirname,'../app.js'),'utf8');
+ const finish=source.slice(source.indexOf('async function finishLive('),source.indexOf('function beginHold('));
+ const status={textContent:''},button={classList:{add(){},remove(){}},setAttribute(){}},field={value:'should be cleared'};
+ const cap={finishing:false,cancelled:false,stopped:false,ws:null,timer:0,done:Promise.resolve(),text:'salmon and greens',error:null,confidence:0.9,target:'order',pin:{orderId:'o',revision:2},ui:{button,status,field}};
+ const sandbox={clearTimeout(){},setTimeout,stopInput(){},currentCapture:()=>true,stopMedia(){},capture:cap,isNextTaskQuery:()=>false,
+  dispatch:async()=>({result:{flags:[{message:'Say the table number first, or use manual entry.'},{message:'No confirmed menu items found; choose items manually.'}]}})};
+ runInNewContext(finish+';this.run=finishLive;',sandbox);
+ await sandbox.run(cap);
+ assert.equal(field.value,'');
+ assert.ok(status.textContent.includes('Heard: "salmon and greens"'),status.textContent);
+ assert.ok(status.textContent.includes('Say the table number first'),status.textContent);
+ assert.ok(status.textContent.includes('No confirmed menu items found'),status.textContent);
+});
+test('live-mic release with a clean parse keeps the original review prompt',async()=>{
+ const source=readFileSync(join(__dirname,'../app.js'),'utf8');
+ const finish=source.slice(source.indexOf('async function finishLive('),source.indexOf('function beginHold('));
+ const status={textContent:''},button={classList:{add(){},remove(){}},setAttribute(){}},field={value:'x'};
+ const cap={finishing:false,cancelled:false,stopped:false,ws:null,timer:0,done:Promise.resolve(),text:'table 3 one salmon and greens',error:null,confidence:0.9,target:'order',pin:{orderId:'o',revision:2},ui:{button,status,field}};
+ const sandbox={clearTimeout(){},setTimeout,stopInput(){},currentCapture:()=>true,stopMedia(){},capture:cap,isNextTaskQuery:()=>false,
+  dispatch:async()=>({result:{flags:[]}})};
+ runInNewContext(finish+';this.run=finishLive;',sandbox);
+ await sandbox.run(cap);
+ assert.equal(status.textContent,'Review the draft and tap Confirm and send when correct.');
+});
+test('typed mock-voice capture also surfaces clarification next to the box, not just the top banner',async()=>{
+ const source=readFileSync(join(__dirname,'../app.js'),'utf8');
+ const fn=source.slice(source.indexOf('async function captureText('),source.indexOf('let voice = {'));
+ const status={textContent:''},field={value:'table 3 salmon'};
+ const sandbox={$:id=>({transcript:field,'capture-status':status})[id],state:{orders:{o:{id:'o',revision:2}}},draftId:'o',feedback(){},isNextTaskQuery:()=>false,
+  dispatch:async()=>({result:{flags:[{message:'No confirmed menu items found; choose items manually.'}]}})};
+ runInNewContext(fn+';this.run=captureText;',sandbox);
+ await sandbox.run();
+ assert.equal(field.value,'');
+ assert.ok(status.textContent.includes('Heard: "table 3 salmon"'),status.textContent);
+ assert.ok(status.textContent.includes('No confirmed menu items found'),status.textContent);
+});
 test('protected backend 401 marks the shared backend offline',async()=>{
  const source=readFileSync(join(__dirname,'../app.js'),'utf8');
  const request=source.slice(source.indexOf('async function request('),source.indexOf('function setBusy('));
